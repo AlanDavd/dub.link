@@ -4,6 +4,7 @@ import {
   checkIfLinksHaveTags,
   checkIfLinksHaveWebhooks,
   processLink,
+  transformLink,
 } from "@/lib/api/links";
 import { bulkDeleteLinks } from "@/lib/api/links/bulk-delete-links";
 import { bulkUpdateLinks } from "@/lib/api/links/bulk-update-links";
@@ -23,9 +24,11 @@ import {
 import { prisma } from "@/lib/prisma";
 import { storage } from "@/lib/storage";
 import { NewLinkProps, ProcessedLinkProps } from "@/lib/types";
+import { sendBulkWorkspaceWebhooks } from "@/lib/webhook/publish";
 import {
   bulkCreateLinksBodySchema,
   bulkUpdateLinksBodySchema,
+  linkEventSchema,
 } from "@/lib/zod/schemas/links";
 import { waitUntil } from "@vercel/functions";
 import { NextResponse } from "next/server";
@@ -266,6 +269,14 @@ export const POST = withWorkspace(
     const validLinksResponse =
       validLinks.length > 0 ? await bulkCreateLinks({ links: validLinks }) : [];
 
+    waitUntil(
+      sendBulkWorkspaceWebhooks({
+        trigger: "link.created",
+        workspace,
+        data: validLinksResponse.map((link) => linkEventSchema.parse(link)),
+      }),
+    );
+
     return NextResponse.json([...validLinksResponse, ...errorLinks], {
       headers,
     });
@@ -482,6 +493,14 @@ export const PATCH = withWorkspace(
         : [];
 
     waitUntil(
+      sendBulkWorkspaceWebhooks({
+        trigger: "link.updated",
+        workspace,
+        data: response.map((link) => linkEventSchema.parse(link)),
+      }),
+    );
+
+    waitUntil(
       (async () => {
         if (data.proxy && data.image) {
           await Promise.allSettled(
@@ -585,6 +604,16 @@ export const DELETE = withWorkspace(
     links = links.filter((link) => !isRootDomainLinkKey(link.key));
 
     const { deletedCount } = await bulkDeleteLinks(links);
+
+    if (deletedCount > 0) {
+      waitUntil(
+        sendBulkWorkspaceWebhooks({
+          trigger: "link.deleted",
+          workspace,
+          data: links.map((link) => linkEventSchema.parse(transformLink(link))),
+        }),
+      );
+    }
 
     return NextResponse.json(
       {

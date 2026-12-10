@@ -4,6 +4,22 @@ import { WorkspaceProps } from "../types";
 import { sendWebhooks } from "./qstash";
 import type { WebhookEventPayload, WebhookTrigger } from "./types";
 
+const getWorkspaceWebhooks = (workspaceId: string, trigger: WebhookTrigger) =>
+  prisma.webhook.findMany({
+    where: {
+      projectId: workspaceId,
+      disabledAt: null,
+      triggers: {
+        array_contains: [trigger],
+      },
+    },
+    select: {
+      id: true,
+      url: true,
+      secret: true,
+    },
+  });
+
 // Send workspace level webhook
 export const sendWorkspaceWebhook = async ({
   trigger,
@@ -21,20 +37,7 @@ export const sendWorkspaceWebhook = async ({
   }
 
   if (webhooks === undefined) {
-    webhooks = await prisma.webhook.findMany({
-      where: {
-        projectId: workspace.id,
-        disabledAt: null,
-        triggers: {
-          array_contains: [trigger],
-        },
-      },
-      select: {
-        id: true,
-        url: true,
-        secret: true,
-      },
-    });
+    webhooks = await getWorkspaceWebhooks(workspace.id, trigger);
   }
 
   return sendWebhooks({
@@ -42,4 +45,32 @@ export const sendWorkspaceWebhook = async ({
     webhooks,
     data,
   });
+};
+
+// Send one workspace webhook event per item (e.g. per link in a bulk operation),
+// looking up the workspace's webhooks only once
+export const sendBulkWorkspaceWebhooks = async ({
+  trigger,
+  workspace,
+  data,
+}: {
+  trigger: WebhookTrigger;
+  workspace: Pick<WorkspaceProps, "id" | "webhookEnabled">;
+  data: WebhookEventPayload[];
+}) => {
+  if (!workspace.webhookEnabled || data.length === 0) {
+    return;
+  }
+
+  const webhooks = await getWorkspaceWebhooks(workspace.id, trigger);
+
+  if (webhooks.length === 0) {
+    return;
+  }
+
+  // ponytail: one QStash publish per event per webhook (bulk endpoints cap at 100 links);
+  // switch to qstash.batchJSON if this path ever handles larger batches
+  return Promise.allSettled(
+    data.map((item) => sendWebhooks({ trigger, webhooks, data: item })),
+  );
 };
