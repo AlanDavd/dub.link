@@ -187,6 +187,15 @@ export const PUT = withWorkspace(
 
       try {
         const response = await createLink(link);
+
+        waitUntil(
+          sendWorkspaceWebhook({
+            trigger: "link.created",
+            workspace,
+            data: linkEventSchema.parse(response),
+          }),
+        );
+
         return NextResponse.json(response, { headers });
       } catch (error) {
         throw new DubApiError({
